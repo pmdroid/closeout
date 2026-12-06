@@ -12,7 +12,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PublicDocument {
+    #[serde(rename = "specVersion")]
+    _spec_version: String,
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
     retry: Option<RetryPolicy>,
     #[serde(default)]
     imports: Vec<PublicImport>,
@@ -23,6 +28,7 @@ struct PublicDocument {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetupStep {
     id: String,
     exec: Vec<String>,
@@ -33,6 +39,7 @@ struct SetupStep {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PublicImport {
     path: String,
     #[serde(rename = "as")]
@@ -40,11 +47,13 @@ struct PublicImport {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind")]
+#[serde(tag = "kind", deny_unknown_fields)]
 enum PublicItem {
     #[serde(rename = "command")]
     Command {
         id: String,
+        #[serde(rename = "gate")]
+        _gate: crate::types::Gate,
         exec: Vec<String>,
         #[serde(rename = "timeoutSeconds")]
         timeout_seconds: u64,
@@ -54,6 +63,8 @@ enum PublicItem {
     #[serde(rename = "review")]
     Review {
         id: String,
+        #[serde(rename = "gate")]
+        _gate: crate::types::Gate,
         skill: String,
         independence: crate::types::Independence,
         #[serde(rename = "failOn")]
@@ -258,7 +269,8 @@ fn walk(
     }
     let value = read_yaml_file(&absolute).map_err(|message| format!("{safe}: {message}"))?;
     check_policy(&value).map_err(|message| format!("{safe}: {message}"))?;
-    let document: PublicDocument = serde_json::from_value(value).map_err(|err| format!("{safe}: {err}"))?;
+    let document: PublicDocument = serde_json::from_value(value)
+        .map_err(|err| format!("{safe}: unsupported by this reference runner: {err}"))?;
     if !prefix.is_empty() && document.retry.is_some() {
         return Err("retry is only allowed on the entry policy".to_string());
     }
@@ -721,6 +733,161 @@ items:
         match load_policy(root) {
             LoadResult::Failed { message, .. } => assert_eq!(message, "setup is only allowed on the entry policy"),
             LoadResult::Ready(_) => panic!("imported setup should fail"),
+        }
+    }
+
+    #[test]
+    fn schema_valid_paws_extensions_are_rejected_instead_of_silently_dropped() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join(".agents/skills/look")).unwrap();
+        fs::write(root.join(".agents/skills/look/SKILL.md"), "look\n").unwrap();
+
+        let base_command = json!({
+            "id": "test",
+            "kind": "command",
+            "gate": "beforePR",
+            "exec": ["true"],
+            "timeoutSeconds": 30
+        });
+        let base_review = json!({
+            "id": "look",
+            "kind": "review",
+            "gate": "beforePR",
+            "skill": ".agents/skills/look/SKILL.md",
+            "independence": { "differentSession": false, "differentModel": false },
+            "failOn": "P1"
+        });
+
+        let cases = [
+            json!({
+                "specVersion": "0.1",
+                "rerun": { "conflict": { "run": ["test"], "reviews": false }, "ci": { "run": "failed" } },
+                "items": [base_command]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "retry": { "attempts_per_check": 3, "fix_rounds_per_item": 2, "narrow_after_lines": 500, "maxFailedReviewAttempts": 4 }
+            }),
+            json!({
+                "specVersion": "0.1",
+                "retry": { "maxFailedAttemptsPerItem": 3, "scope": "task", "attempts_per_check": 3 }
+            }),
+            json!({
+                "specVersion": "0.1",
+                "setup": [{
+                    "id": "install",
+                    "exec": ["true"],
+                    "timeoutSeconds": 30,
+                    "paths": ["src/**"],
+                    "except": ["src/**/*.test.ts"]
+                }]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "items": [{
+                    "id": "test",
+                    "kind": "command",
+                    "gate": "beforePR",
+                    "exec": ["true"],
+                    "timeoutSeconds": 30,
+                    "paths": ["src/**"],
+                    "except": ["src/**/*.test.ts"]
+                }]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "items": [{
+                    "id": "test",
+                    "kind": "command",
+                    "gate": "beforePR",
+                    "exec": ["true"],
+                    "timeoutSeconds": 30,
+                    "dir": "apps/engine",
+                    "ci": "test (*)",
+                    "recheck": true,
+                    "parallel": true,
+                    "resources": { "cpus": 2, "memory_gb": 4 },
+                    "select": {
+                        "runner": "pytest",
+                        "always": ["tests/test_smoke.py"],
+                        "full_on": ["pyproject.toml"],
+                        "max_selected": 20,
+                        "over_max": "full",
+                        "package_roots": ["apps/engine"]
+                    }
+                }]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "items": [{
+                    "id": "test",
+                    "kind": "command",
+                    "gate": "beforePR",
+                    "exec": ["true"],
+                    "timeoutSeconds": 30,
+                    "since": ["scripts/test-since", "{since}"]
+                }]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "items": [{
+                    "id": "look",
+                    "kind": "review",
+                    "gate": "beforePR",
+                    "skill": ".agents/skills/look/SKILL.md",
+                    "independence": { "differentSession": false, "differentModel": false },
+                    "failOn": "P1",
+                    "scope": "diff",
+                    "parallel": true,
+                    "minChangedLines": 20,
+                    "paths": ["src/**"],
+                    "except": ["src/**/*.test.ts"],
+                    "recheck": true
+                }]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "items": [base_review, {
+                    "id": "visual-proof",
+                    "kind": "evidence",
+                    "gate": "beforePR",
+                    "media": ["image", "video"],
+                    "minimum": 1,
+                    "hint": "Attach a screenshot.",
+                    "approval": "human",
+                    "paths": ["site/**"],
+                    "except": ["site/**/*.md"],
+                    "recheck": false
+                }]
+            }),
+            json!({
+                "specVersion": "0.1",
+                "items": [{
+                    "id": "deploy-preview",
+                    "kind": "preview",
+                    "gate": "beforePR",
+                    "approval": "human",
+                    "hint": "Approve the preview.",
+                    "paths": ["site/**"],
+                    "except": ["site/**/*.md"],
+                    "recheck": false
+                }]
+            }),
+        ];
+
+        for case in cases {
+            check_policy(&case).unwrap_or_else(|err| panic!("schema should accept {case}: {err}"));
+            fs::write(root.join(PUBLIC_POLICY_PATH), case.to_string()).unwrap();
+            match load_policy(root) {
+                LoadResult::Failed { message, .. } => {
+                    assert!(
+                        message.contains("unsupported by this reference runner"),
+                        "unexpected error for {case}: {message}"
+                    );
+                }
+                LoadResult::Ready(_) => panic!("runner silently accepted unsupported policy: {case}"),
+            }
         }
     }
 }
