@@ -53,6 +53,7 @@ pub struct Warning {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Independence {
     #[serde(rename = "differentSession")]
     pub different_session: bool,
@@ -163,6 +164,7 @@ pub struct ResolvedPolicy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetryPolicy {
     #[serde(rename = "maxFailedAttemptsPerItem")]
     pub max_failed_attempts_per_item: u64,
