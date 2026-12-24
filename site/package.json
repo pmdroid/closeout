@@ -12,8 +12,8 @@
     "@fontsource/barlow": "^5.2.8",
     "@fontsource/barlow-condensed": "^5.2.8",
     "@fontsource/fragment-mono": "^5.2.8",
-    "astro": "^5.16.15",
+    "astro": "^7.5.3",
     "marked": "^16.4.1",
-    "sharp": "^0.34.5"
+    "sharp": "^0.35.6"
   }
 }
